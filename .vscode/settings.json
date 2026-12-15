@@ -1,0 +1,9 @@
+{
+  "python.analysis.typeCheckingMode": "basic",
+  "python.analysis.diagnosticSeverityOverrides": {
+    "reportUndefinedVariable": "error"
+  },
+  "jupyter.notebookFileRoot": "${fileDirname}",
+  "files.autoSave": "afterDelay",
+  "files.autoSaveDelay": 1000
+}
