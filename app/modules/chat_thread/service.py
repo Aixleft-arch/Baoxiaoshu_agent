@@ -87,7 +87,7 @@ class ChatThreadService:
         # 2.读取Agent最新状态
         config = {"configurable":{"thread_id":str(thread_id)}}
         snapshot = await self.agent.aget_state(config)
-
+        additional_infos = snapshot.values.get("additional_info", {})
         # 3.封装历史消息
         messages = []
         for message in snapshot.values.get('messages',[]):
@@ -100,7 +100,11 @@ class ChatThreadService:
                 continue
 
             if message.text:
-                messages.append(ChatMessageResponse(role = role,content = message.text))
+                messages.append(ChatMessageResponse(
+                    role = role,
+                    content = message.text,
+                    additional_info=additional_infos.get(message.id),)
+                    )
 
         return ChatHistoryResponse(
             thread_id = thread_id,

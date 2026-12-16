@@ -176,9 +176,6 @@ uv run python -m app.main
 - **子图复用**：闲聊子图编译时使用 `checkpointer=True`，复用父图传入的 Checkpointer 保存子图私有状态（如 `chitchat_count`）。
 - **当前进度**：`recommendation_plan`、`claim`、`human_handoff` 仍为占位节点，返回固定提示语；具备工具调用能力的保险顾问 Agent 已实现，尚未接入主图。
 
-## Notebooks
-
-`notebooks/` 按天记录了项目搭建过程与实验：配置测试（day03）、Tool Calling 与 Checkpointer（day05）、RAG 预览与文档解析（day07）、Milvus 与 LangChain-Milvus（day08）、RAG Pipeline 与检索（day09）、LangGraph 基础与 Agent 编排（day10）。
 
 ## 安全说明
 
@@ -188,4 +185,4 @@ uv run python -m app.main
 
 ## 说明
 
-本项目为学习实践项目。`data/raw/` 下的保险条款与费率表 PDF 来源于公开渠道，版权归原保险公司所有，仅用于本地学习与检索实验。
+`data/raw/` 下的保险条款与费率表 PDF 来源于公开渠道，版权归原保险公司所有，仅用于本地学习与检索实验。

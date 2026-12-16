@@ -3,6 +3,7 @@ from typing import Literal
 
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
+from typing import Annotated, Any
 
 # 路由意图常量
 Intent = Literal[
@@ -21,8 +22,28 @@ class RouteResult(BaseModel):
     reason: str = Field(description="判断该意图的理由")
 
 
+
+
+
+AdditionalInfo = dict[str, Any]
+
+def merge_additional_info(
+    left: dict[str, AdditionalInfo] | None,
+    right: dict[str, AdditionalInfo] | None,
+) -> dict[str, AdditionalInfo]:
+    """按照 AI 消息 id 合并引用信息"""
+    if not left:
+        return dict(right or {})
+    if not right:
+        return dict(left)
+    return {**left, **right}
+
 class InsuranceAgentState(MessagesState):
     """保险顾问主Graph状态"""
 
-    previous_workflow: Intent
-    active_workflow: Intent
+    active_workflow: Intent     # 本轮对话激活的工作流
+    previous_workflow: Intent   # 上一轮对话激活的工作流
+    additional_info: Annotated[ # 记录AI回答中的引用来源信息
+        dict[str, AdditionalInfo],
+        merge_additional_info
+    ]

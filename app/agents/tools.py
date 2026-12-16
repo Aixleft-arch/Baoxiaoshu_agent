@@ -5,6 +5,7 @@ from app.modules.product.models import Product
 from app.modules.product.schemas import ProductResponse
 from app.modules.product.service import ProductService
 from langchain.tools import tool
+from langgraph.config import get_stream_writer
 
 @tool
 async def query_candidate_products(
@@ -51,8 +52,29 @@ async def query_product_clause(
     if not chunks:
         return "没有查询到相关保险条款。"
 
-    return "\n\n".join(
-        f"章节：{' > '.join(chunk.section_path)}\n"
-        f"内容：{chunk.content}"
+    # 1.整理引用信息，source_id 取父块ID前8位，方便模型在回答中准确标注
+    sources = [
+        {
+            "source_id": str(chunk.id).replace("-", "")[:8],
+            "chunk_id": str(chunk.id),
+            "product_id": chunk.product_id,
+            "clause_name": chunk.clause_name,
+            "section_path": chunk.section_path,
+            "content": chunk.content,
+        }
         for chunk in chunks
+    ]
+
+    # 2.将检索命中的条款作为引用信息推送到流式事件，供前端展示和历史接口回放
+    get_stream_writer()({
+        "type": "additional_info",
+        "data": {"sources": sources},
+    })
+
+    # 3.返回给模型的文本带上 source_id，供模型在回答中标注引用
+    return "\n\n".join(
+        f"source_id：{source['source_id']}\n"
+        f"章节：{' > '.join(source['section_path'])}\n"
+        f"内容：{source['content']}"
+        for source in sources
     )
