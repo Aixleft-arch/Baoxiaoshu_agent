@@ -60,7 +60,7 @@ class ChitchatAgent:
             }
 
         response = await self.model.ainvoke(
-            [SystemMessage(content=SYSTEM_MESSAGE), *state["messages"]]
+            [SystemMessage(content=SYSTEM_MESSAGE), *state["messages"]]  # state["messages"] 是用户消息列表，*state["messages"] 表示展开列表，将每个元素作为独立的消息
         )
         return {
             "messages": [response],
@@ -70,7 +70,7 @@ class ChitchatAgent:
     def build(self):
         builder = StateGraph(ChitchatState)
         builder.add_node("handle_chitchat", self.handle_chitchat)
-        builder.set_entry_point("handle_chitchat")
+        builder.set_entry_point("handle_chitchat") # 简化写法
         builder.set_finish_point("handle_chitchat")
 
         # 使用父Graph提供的Checkpointer，保存子图私有状态

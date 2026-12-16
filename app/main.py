@@ -32,7 +32,7 @@ async def lifespan(app: FastAPI):
         # 2.初始化Checkpointer
         checkpointer = await init_checkpointer()
         # 3.初始化保险顾问Agent
-        app.state.agent = init_insurance_orchestrator(checkpointer)
+        app.state.agent = await init_insurance_orchestrator(checkpointer)
         yield
 
     finally:

@@ -5,6 +5,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from app.agents.tools import query_candidate_products, query_product_clause
 from app.core.config import settings
 from app.core.logging import get_logger
+from langgraph.graph.state import CompiledStateGraph
 
 logger = get_logger(__name__)
 
@@ -18,7 +19,7 @@ SYSTEM_PROMPT = """
 - 回答要简短、精确，不要长篇大论。
 """
 
-def init_insurance_agent(checkpointer: AsyncPostgresSaver):
+async def init_insurance_advisor() -> CompiledStateGraph:
     """初始化保险顾问Agent"""
 
     model = init_chat_model(
@@ -35,7 +36,7 @@ def init_insurance_agent(checkpointer: AsyncPostgresSaver):
             query_product_clause
             ],
         system_prompt=SYSTEM_PROMPT,
-        checkpointer=checkpointer,
+        checkpointer=True,
     )
     logger.info("保险顾问Agent初始化成功~✅️")
     return agent
