@@ -1,3 +1,4 @@
+from app.agents.claim_agent import init_claim_agent
 from langchain_core.messages import AIMessage, BaseMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
@@ -63,14 +64,14 @@ def find_previous_ai_message(messages: list[BaseMessage]) -> str:
     return ""
 
 
-# 3.保险推荐节点
+# 3.保险推荐节点(已接入)
 # async def recommendation_node(state: InsuranceAgentState) -> dict:
 #     return {"messages": [AIMessage("保险推荐工作流暂未接入。")]}
 
 
 # 4.理赔节点
-async def claim_node(state: InsuranceAgentState) -> dict:
-    return {"messages": [AIMessage("理赔工作流暂未接入。")]}
+# async def claim_node(state: InsuranceAgentState) -> dict:
+#     return {"messages": [AIMessage("理赔工作流暂未接入。")]}
 
 
 # 5.人工节点
@@ -92,7 +93,7 @@ async def init_insurance_orchestrator(
     builder.add_node("route", route_node)
     builder.add_node("chitchat", init_chitchat_agent())
     builder.add_node("recommendation_plan", await init_insurance_advisor())
-    builder.add_node("claim", claim_node) 
+    builder.add_node("claim", await init_claim_agent())
     builder.add_node("human_handoff", human_handoff_node)
     builder.add_node("fallback", fallback_node)
 

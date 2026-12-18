@@ -1,7 +1,7 @@
 from langgraph.stream import CustomTransformer
-from fastapi import APIRouter
 from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi.sse import ServerSentEvent
 from app.modules.chat.schemas import ChatRequest
@@ -56,11 +56,19 @@ class ChatService:
         if not thread_id:
             raise ChatThreadNotFoundError
 
-        # 1.组织消息
-        _input = {"messages": [HumanMessage(request.message)]}
+        # 1.组织输入：普通消息或人工确认结果恢复中断
+        if request.decision is not None:
+            _input = Command(resume=request.decision)
+        else:
+            _input = {"messages": [HumanMessage(request.message or "")]}
 
-        # 2.组织config，实现会话记忆
-        config = {"configurable":{"thread_id":request.thread_id}}
+        # 2.组织config，实现会话记忆并传递当前用户
+        config = {
+            "configurable": {
+                "thread_id": str(request.thread_id),
+                "user_id": user_id,
+            }
+        }
 
         # 3.调用agent
         stream = await self.agent.astream_events(
@@ -73,7 +81,8 @@ class ChatService:
         # 2.2.1.记录AIMessage的ID和引用信息
         final_message_id: str | None = None
         additional_info: AdditionalInfo = {}
-
+        emitted_interrupt_ids: set[str] = set()
+        interrupted = False
 
         # 4.返回消息
         async for event in stream:
@@ -96,6 +105,23 @@ class ChatService:
                     ):
                         # 记录最终AI消息的id，后面用于绑定本轮引用信息
                         final_message_id = data['id']
+            elif method == 'values':
+                # 节点调用 interrupt() 后，图状态事件中会携带待处理的中断
+                for pending_interrupt in event["params"].get("interrupts") or ():
+                    if isinstance(pending_interrupt, dict):
+                        interrupt_id = str(pending_interrupt.get("id", ""))
+                        interrupt_value = pending_interrupt.get("value")
+                    else:
+                        interrupt_id = str(getattr(pending_interrupt, "id", ""))
+                        interrupt_value = getattr(pending_interrupt, "value", None)
+                    if interrupt_id and interrupt_id in emitted_interrupt_ids:
+                        continue
+                    if interrupt_id:
+                        emitted_interrupt_ids.add(interrupt_id)
+                    if interrupt_value is None:
+                        continue
+                    interrupted = True
+                    yield ServerSentEvent(data=interrupt_value, event="interrupt")
             elif method == 'custom':
                 data = event["params"]["data"]
                 if isinstance(data, dict) and data.get("type") == "additional_info":
@@ -114,8 +140,8 @@ class ChatService:
                                 event="additional_info",
                             )
 
-        if final_message_id and additional_info:
-            # 将additional_info更新到state中
+        if not interrupted and final_message_id and additional_info:
+            # 将additional_info更新到state中；中断等待确认期间不能改写状态
             await self.agent.aupdate_state(
                 config,
                 {"additional_info": {final_message_id: additional_info}}

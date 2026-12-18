@@ -1,0 +1,213 @@
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.logging import get_logger
+from app.modules.insurance_plan.exceptions import (
+    InsurancePlanSaveError,
+    InsurancePlanValidationError,
+)
+from app.modules.insurance_plan.models import InsurancePlan, InsurancePlanItem
+from app.modules.insurance_plan.repository import InsurancePlanRepository
+from app.modules.insurance_plan.schemas import (
+    PlanPreview,
+    PlanPreviewItem,
+    RecommendationPlanItemInput,
+    SaveRecommendationPlanInput,
+    SavedInsurancePlan,
+    SavedInsurancePlanItem,
+)
+from app.modules.product.models import Product
+
+logger = get_logger(__name__)
+
+
+class InsurancePlanService:
+    """保险推荐方案业务逻辑层"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.repository = InsurancePlanRepository(session)
+
+    async def preview_recommendation_plan(
+        self,
+        user_id: int,
+        plan: SaveRecommendationPlanInput,
+    ) -> PlanPreview:
+        """校验推荐方案并生成给用户确认的预览数据，不写入数据库"""
+
+        self._validate_user_id(user_id)
+        self._validate_plan_input(plan)
+
+        try:
+            products = await self._load_products(plan.items)
+        except InsurancePlanValidationError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception("加载推荐方案产品信息失败", user_id=user_id, error=str(exc))
+            raise InsurancePlanSaveError("校验推荐方案失败，请稍后重试") from exc
+
+        return self._build_preview(plan, products)
+
+    async def save_recommendation_plan(
+        self,
+        user_id: int,
+        plan: SaveRecommendationPlanInput,
+    ) -> SavedInsurancePlan:
+        """保存推荐方案及产品项，事务失败时自动回滚"""
+
+        self._validate_user_id(user_id)
+        self._validate_plan_input(plan)
+
+        try:
+            async with self.session.begin():
+                products = await self._load_products(plan.items)
+
+                plan_entity = InsurancePlan(
+                    user_id=user_id,
+                    plan_name=plan.plan_name,
+                    summary=plan.summary,
+                    insured_profile=plan.insured_profile or {},
+                    annual_premium_budget=plan.annual_premium_budget,
+                    status="uninsured",
+                )
+                await self.repository.add(plan_entity)
+                # 先 flush 获取方案主键，再写入方案产品项
+                await self.session.flush()
+
+                item_entities = [
+                    InsurancePlanItem(
+                        plan_id=plan_entity.id,
+                        product_id=item.product_id,
+                        priority=item.priority,
+                        recommendation_reason=item.recommendation_reason,
+                        annual_premium_budget=item.annual_premium_budget,
+                        status="uninsured",
+                    )
+                    for item in plan.items
+                ]
+                await self.repository.add_items(item_entities)
+                await self.session.flush()
+
+                saved_plan = self._build_saved_result(
+                    plan_entity,
+                    item_entities,
+                    products,
+                )
+        except InsurancePlanValidationError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception("保存推荐方案失败", user_id=user_id, error=str(exc))
+            raise InsurancePlanSaveError() from exc
+
+        logger.info(
+            "推荐方案保存成功",
+            user_id=user_id,
+            plan_id=str(saved_plan.id),
+            item_count=len(saved_plan.items),
+        )
+        return saved_plan
+
+    def _validate_user_id(self, user_id: int) -> None:
+        if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+            raise InsurancePlanValidationError("用户身份无效，无法保存推荐方案")
+
+    def _validate_plan_input(self, plan: SaveRecommendationPlanInput) -> None:
+        if not plan.plan_name or not plan.plan_name.strip():
+            raise InsurancePlanValidationError("方案名称不能为空")
+        if len(plan.plan_name) > 120:
+            raise InsurancePlanValidationError("方案名称不能超过 120 个字符")
+        if not plan.items:
+            raise InsurancePlanValidationError("推荐方案至少需要包含一个保险产品")
+
+        product_ids = [item.product_id for item in plan.items]
+        if len(product_ids) != len(set(product_ids)):
+            raise InsurancePlanValidationError("推荐方案中不能包含重复的保险产品")
+        if plan.annual_premium_budget is not None and plan.annual_premium_budget < 0:
+            raise InsurancePlanValidationError("方案年缴预算不能为负数")
+
+        for item in plan.items:
+            if item.product_id <= 0:
+                raise InsurancePlanValidationError("保险产品 ID 必须为正整数")
+            if item.priority < 1:
+                raise InsurancePlanValidationError("方案项优先级必须大于等于 1")
+            if item.annual_premium_budget is not None and item.annual_premium_budget < 0:
+                raise InsurancePlanValidationError("产品年缴预算不能为负数")
+
+    async def _load_products(
+        self,
+        items: list[RecommendationPlanItemInput],
+    ) -> dict[int, Product]:
+        product_ids = [item.product_id for item in items]
+        result = await self.session.execute(
+            select(Product).where(Product.id.in_(product_ids))
+        )
+        products = {product.id: product for product in result.scalars().all()}
+
+        missing_ids = [str(pid) for pid in product_ids if pid not in products]
+        if missing_ids:
+            raise InsurancePlanValidationError(
+                f"推荐方案中包含不存在的保险产品：{', '.join(missing_ids)}"
+            )
+
+        inactive_names = [
+            products[pid].name
+            for pid in product_ids
+            if products[pid].status != "active"
+        ]
+        if inactive_names:
+            raise InsurancePlanValidationError(
+                f"以下保险产品当前不可用：{', '.join(inactive_names)}"
+            )
+        return products
+
+    def _build_preview(
+        self,
+        plan: SaveRecommendationPlanInput,
+        products: dict[int, Product],
+    ) -> PlanPreview:
+        return PlanPreview(
+            plan_name=plan.plan_name,
+            summary=plan.summary,
+            insured_profile=plan.insured_profile or {},
+            annual_premium_budget=plan.annual_premium_budget,
+            items=[
+                PlanPreviewItem(
+                    product_id=item.product_id,
+                    product_name=products[item.product_id].name,
+                    category=products[item.product_id].category,
+                    priority=item.priority,
+                    recommendation_reason=item.recommendation_reason,
+                    annual_premium_budget=item.annual_premium_budget,
+                )
+                for item in plan.items
+            ],
+        )
+
+    def _build_saved_result(
+        self,
+        plan: InsurancePlan,
+        items: list[InsurancePlanItem],
+        products: dict[int, Product],
+    ) -> SavedInsurancePlan:
+        return SavedInsurancePlan(
+            id=plan.id,
+            user_id=plan.user_id,
+            plan_name=plan.plan_name,
+            summary=plan.summary,
+            insured_profile=plan.insured_profile,
+            annual_premium_budget=plan.annual_premium_budget,
+            status=plan.status,
+            items=[
+                SavedInsurancePlanItem(
+                    id=item.id,
+                    product_id=item.product_id,
+                    product_name=products[item.product_id].name,
+                    priority=item.priority,
+                    recommendation_reason=item.recommendation_reason,
+                    annual_premium_budget=item.annual_premium_budget,
+                    status=item.status,
+                )
+                for item in items
+            ],
+        )
