@@ -4,12 +4,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
 from app.modules.insurance_plan.exceptions import (
+    InsurancePlanQueryError,
     InsurancePlanSaveError,
     InsurancePlanValidationError,
 )
 from app.modules.insurance_plan.models import InsurancePlan, InsurancePlanItem
 from app.modules.insurance_plan.repository import InsurancePlanRepository
 from app.modules.insurance_plan.schemas import (
+    InsurancePlanListResponse,
     PlanPreview,
     PlanPreviewItem,
     RecommendationPlanItemInput,
@@ -108,6 +110,47 @@ class InsurancePlanService:
         )
         return saved_plan
 
+    async def list_user_plans(
+        self,
+        user_id: int,
+    ) -> InsurancePlanListResponse:
+        """查询当前用户保存的保险方案列表"""
+
+        self._validate_user_id(user_id)
+
+        try:
+            plans = await self.repository.list_by_user(user_id)
+            plan_ids = [plan.id for plan in plans]
+            plan_items = await self.repository.list_items_by_plan_ids(plan_ids)
+
+            items_by_plan: dict[str, list[InsurancePlanItem]] = {
+                str(plan.id): [] for plan in plans
+            }
+            for item in plan_items:
+                items_by_plan[str(item.plan_id)].append(item)
+
+            product_ids = {item.product_id for item in plan_items}
+            products = await self._load_products_by_ids(product_ids)
+        except SQLAlchemyError as exc:
+            logger.exception("查询保险方案列表失败", user_id=user_id, error=str(exc))
+            raise InsurancePlanQueryError() from exc
+
+        logger.info(
+            "保险方案列表查询成功",
+            user_id=user_id,
+            plan_count=len(plans),
+        )
+        return InsurancePlanListResponse(
+            items=[
+                self._build_plan_result(
+                    plan=plan,
+                    items=items_by_plan[str(plan.id)],
+                    products=products,
+                )
+                for plan in plans
+            ]
+        )
+
     def _validate_user_id(self, user_id: int) -> None:
         if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
             raise InsurancePlanValidationError("用户身份无效，无法保存推荐方案")
@@ -184,7 +227,30 @@ class InsurancePlanService:
             ],
         )
 
+    async def _load_products_by_ids(
+        self,
+        product_ids: set[int],
+    ) -> dict[int, Product]:
+        if not product_ids:
+            return {}
+        result = await self.session.execute(
+            select(Product).where(Product.id.in_(product_ids))
+        )
+        return {product.id: product for product in result.scalars().all()}
+
     def _build_saved_result(
+        self,
+        plan: InsurancePlan,
+        items: list[InsurancePlanItem],
+        products: dict[int, Product],
+    ) -> SavedInsurancePlan:
+        return self._build_plan_result(
+            plan=plan,
+            items=items,
+            products=products,
+        )
+
+    def _build_plan_result(
         self,
         plan: InsurancePlan,
         items: list[InsurancePlanItem],
@@ -195,14 +261,20 @@ class InsurancePlanService:
             user_id=plan.user_id,
             plan_name=plan.plan_name,
             summary=plan.summary,
-            insured_profile=plan.insured_profile,
-            annual_premium_budget=plan.annual_premium_budget,
+            budget_note=None,
+            insured_profile=plan.insured_profile or {},
             status=plan.status,
+            annual_premium_budget=plan.annual_premium_budget,
+            version=1,
             items=[
                 SavedInsurancePlanItem(
                     id=item.id,
                     product_id=item.product_id,
-                    product_name=products[item.product_id].name,
+                    product_name=(
+                        products[item.product_id].name
+                        if item.product_id in products
+                        else None
+                    ),
                     priority=item.priority,
                     recommendation_reason=item.recommendation_reason,
                     annual_premium_budget=item.annual_premium_budget,

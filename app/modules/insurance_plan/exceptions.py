@@ -38,3 +38,16 @@ class InsurancePlanNotFoundError(ApplicationError):
         if message:
             self.message = message
         super().__init__(self.message)
+
+
+class InsurancePlanQueryError(ApplicationError):
+    """查询保险方案失败"""
+
+    status_code = 500
+    code = "INSURANCE_PLAN_QUERY_FAILED"
+    message = "查询保险方案失败，请稍后重试"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)

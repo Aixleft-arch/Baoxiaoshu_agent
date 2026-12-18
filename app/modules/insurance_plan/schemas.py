@@ -137,10 +137,18 @@ class SavedInsurancePlan(BaseModel):
     user_id: int
     plan_name: str
     summary: str | None = None
+    budget_note: str | None = None
     insured_profile: dict[str, Any] = Field(default_factory=dict)
-    annual_premium_budget: Decimal | None = None
     status: str
+    annual_premium_budget: Decimal | None = None
+    version: int = 1
     items: list[SavedInsurancePlanItem]
+
+
+class InsurancePlanListResponse(BaseModel):
+    """保险方案列表响应结果"""
+
+    items: list[SavedInsurancePlan]
 
 
 def _decimal_to_number(value: Decimal | None) -> float | None:

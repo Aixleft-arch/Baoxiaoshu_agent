@@ -75,6 +75,27 @@ class InsurancePlanRepository:
         )
         return list(result.scalars().all())
 
+    async def list_items_by_plan_ids(
+        self,
+        plan_ids: list[UUID],
+    ) -> list[InsurancePlanItem]:
+        """批量查询多个方案下的产品项"""
+
+        if not plan_ids:
+            return []
+
+        result = await self.session.execute(
+            select(InsurancePlanItem)
+            .where(InsurancePlanItem.plan_id.in_(plan_ids))
+            .order_by(
+                InsurancePlanItem.plan_id.asc(),
+                InsurancePlanItem.priority.asc(),
+                InsurancePlanItem.created_at.asc(),
+                InsurancePlanItem.id.asc(),
+            )
+        )
+        return list(result.scalars().all())
+
     async def update_status(
         self,
         plan_id: UUID,
