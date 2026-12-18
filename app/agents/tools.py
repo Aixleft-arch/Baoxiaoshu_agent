@@ -215,6 +215,7 @@ async def query_policy(
     policy_number: str | None = None, 
     limit: int = 5
     ):
+    """查询保险单详情"""
 
 
 @tool
@@ -223,3 +224,4 @@ async def query_claim_progress(
     policy_number: str | None = None,
     limit: int = 5,
 ):
+    """查询理赔进度"""

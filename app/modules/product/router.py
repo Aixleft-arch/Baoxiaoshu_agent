@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.database import get_session
 from app.modules.product import service
-from app.modules.product.schemas import ProductResponse
+from app.modules.product.schemas import PremiumCalcTemplateResponse, ProductResponse
 from app.modules.product.service import ProductService
 
 router = APIRouter(prefix="/api/v1/products", tags=["产品管理"])
@@ -37,3 +37,18 @@ async def list_candidates(
                                          limit_per_category = limit_per_category)
 
 
+@router.get("/{product_id}",response_model=ProductResponse)
+async def get_product(
+        product_id: int,
+        service:ProductService = Depends(get_product_service)
+) -> ProductResponse | None:
+
+    return await service.get_product(product_id)
+
+@router.get("/{product_id}/pricing-schema",response_model=PremiumCalcTemplateResponse)
+async def get_active_premium_calc_template(
+        product_id: int,
+        service:ProductService = Depends(get_product_service)
+) -> PremiumCalcTemplateResponse | None:
+
+    return await service.get_active_premium_calc_template(product_id)
