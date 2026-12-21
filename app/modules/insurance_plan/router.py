@@ -51,3 +51,14 @@ async def get_insurance_plan(
 ) -> SavedInsurancePlan:
     """按 ID 查询当前用户的保险方案"""
     return await service.get_plan(plan_id, user_id)
+
+
+@router.patch("/{plan_id}/items/{item_id}/insured", response_model=SavedInsurancePlan)
+async def mark_insurance_plan_item_insured(
+    plan_id: UUID,
+    item_id: UUID,
+    user_id: Annotated[int, Header(alias="x-user-id")],
+    service: InsurancePlanService = Depends(get_insurance_plan_service),
+) -> SavedInsurancePlan:
+    """将指定保险方案项标记为已投保，并同步生成教学保单数据。"""
+    return await service.mark_plan_item_insured(plan_id, item_id, user_id)

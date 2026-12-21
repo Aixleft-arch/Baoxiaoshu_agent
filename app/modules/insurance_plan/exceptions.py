@@ -40,6 +40,19 @@ class InsurancePlanNotFoundError(ApplicationError):
         super().__init__(self.message)
 
 
+class PlanItemNotFoundError(ApplicationError):
+    """方案项不存在或不属于指定方案"""
+
+    status_code = 404
+    code = "PLAN_ITEM_NOT_FOUND"
+    message = "方案项不存在或不属于指定方案"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)
+
+
 class InsurancePlanQueryError(ApplicationError):
     """查询保险方案失败"""
 

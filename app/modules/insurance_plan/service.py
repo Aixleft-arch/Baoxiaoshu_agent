@@ -10,6 +10,7 @@ from app.modules.insurance_plan.exceptions import (
     InsurancePlanQueryError,
     InsurancePlanSaveError,
     InsurancePlanValidationError,
+    PlanItemNotFoundError,
 )
 from app.modules.insurance_plan.models import InsurancePlan, InsurancePlanItem
 from app.modules.insurance_plan.repository import InsurancePlanRepository
@@ -294,6 +295,58 @@ class InsurancePlanService:
             item_count=len(saved_plan.items),
         )
         return saved_plan
+
+    async def mark_plan_item_insured(
+        self,
+        plan_id: UUID,
+        item_id: UUID,
+        user_id: int,
+    ) -> SavedInsurancePlan:
+        """将指定保险方案项标记为已投保，并返回更新后的方案"""
+
+        self._validate_user_id(user_id)
+
+        try:
+            async with self.session.begin():
+                plan = await self.repository.get_by_id(plan_id, user_id=user_id)
+                if plan is None:
+                    raise PlanItemNotFoundError()
+
+                item = await self.repository.get_item_by_id(plan_id, item_id)
+                if item is None:
+                    raise PlanItemNotFoundError()
+
+                item.status = "insured"
+                await self.session.flush()
+
+                items = await self.repository.list_items(plan_id)
+                product_ids = {plan_item.product_id for plan_item in items}
+                products = await self._load_products_by_ids(product_ids)
+
+                updated_plan = self._build_plan_result(
+                    plan=plan,
+                    items=items,
+                    products=products,
+                )
+        except PlanItemNotFoundError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception(
+                "标记保险方案项已投保失败",
+                user_id=user_id,
+                plan_id=str(plan_id),
+                item_id=str(item_id),
+                error=str(exc),
+            )
+            raise InsurancePlanSaveError() from exc
+
+        logger.info(
+            "保险方案项已标记为已投保",
+            user_id=user_id,
+            plan_id=str(plan_id),
+            item_id=str(item_id),
+        )
+        return updated_plan
 
     def _validate_user_id(self, user_id: int) -> None:
         if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:

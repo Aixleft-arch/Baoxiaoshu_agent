@@ -89,6 +89,21 @@ class InsurancePlanRepository:
         )
         return list(result.scalars().all())
 
+    async def get_item_by_id(
+        self,
+        plan_id: UUID,
+        item_id: UUID,
+    ) -> InsurancePlanItem | None:
+        """按主键查询方案下的产品项"""
+
+        result = await self.session.execute(
+            select(InsurancePlanItem).where(
+                InsurancePlanItem.id == item_id,
+                InsurancePlanItem.plan_id == plan_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def delete_items_by_plan_id(self, plan_id: UUID) -> None:
         """删除方案下的全部产品项"""
 
