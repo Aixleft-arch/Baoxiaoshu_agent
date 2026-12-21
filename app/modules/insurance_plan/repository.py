@@ -61,6 +61,20 @@ class InsurancePlanRepository:
         )
         return list(result.scalars().all())
 
+    async def get_current_by_user(self, user_id: int) -> InsurancePlan | None:
+        """查询用户最新的保险方案"""
+
+        result = await self.session.execute(
+            select(InsurancePlan)
+            .where(InsurancePlan.user_id == user_id)
+            .order_by(
+                InsurancePlan.created_at.desc(),
+                InsurancePlan.id.desc(),
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def list_items(self, plan_id: UUID) -> list[InsurancePlanItem]:
         """查询方案下的全部产品项"""
 

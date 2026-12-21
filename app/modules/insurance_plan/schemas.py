@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.modules.product.schemas import ProductBrief, ProductResponse
+
 
 class RecommendationPlanItemInput(BaseModel):
     """推荐方案中的产品项输入"""
@@ -120,12 +122,14 @@ class SavedInsurancePlanItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    plan_id: UUID
     product_id: int
-    product_name: str | None = None
+    category: str
     priority: int
     recommendation_reason: str | None = None
     annual_premium_budget: Decimal | None = None
     status: str
+    product: ProductBrief
 
 
 class SavedInsurancePlan(BaseModel):

@@ -22,6 +22,13 @@ class ProductResponse(BaseScheme):
     highlights: list[str]
     status: str
 
+class ProductBrief(BaseScheme):
+    """产品摘要信息"""
+    id: int
+    name: str
+    category: str
+
+
 class PremiumCalcTemplateField(BaseScheme):
     """保费试算模板字段"""
     key: str

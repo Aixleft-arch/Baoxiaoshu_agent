@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
 from app.modules.insurance_plan.exceptions import (
+    InsurancePlanNotFoundError,
     InsurancePlanQueryError,
     InsurancePlanSaveError,
     InsurancePlanValidationError,
@@ -20,6 +21,7 @@ from app.modules.insurance_plan.schemas import (
     SavedInsurancePlanItem,
 )
 from app.modules.product.models import Product
+from app.modules.product.schemas import ProductResponse
 
 logger = get_logger(__name__)
 
@@ -151,6 +153,39 @@ class InsurancePlanService:
             ]
         )
 
+    async def get_current_plan(
+        self,
+        user_id: int,
+    ) -> SavedInsurancePlan:
+        """查询当前用户最新的保险方案"""
+
+        self._validate_user_id(user_id)
+
+        try:
+            plan = await self.repository.get_current_by_user(user_id)
+            if plan is None:
+                raise InsurancePlanNotFoundError("当前保险方案不存在")
+
+            items = await self.repository.list_items(plan.id)
+            product_ids = {item.product_id for item in items}
+            products = await self._load_products_by_ids(product_ids)
+        except InsurancePlanNotFoundError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception("查询当前保险方案失败", user_id=user_id, error=str(exc))
+            raise InsurancePlanQueryError() from exc
+
+        logger.info(
+            "当前保险方案查询成功",
+            user_id=user_id,
+            plan_id=str(plan.id),
+        )
+        return self._build_plan_result(
+            plan=plan,
+            items=items,
+            products=products,
+        )
+
     def _validate_user_id(self, user_id: int) -> None:
         if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
             raise InsurancePlanValidationError("用户身份无效，无法保存推荐方案")
@@ -269,16 +304,14 @@ class InsurancePlanService:
             items=[
                 SavedInsurancePlanItem(
                     id=item.id,
+                    plan_id=item.plan_id,
                     product_id=item.product_id,
-                    product_name=(
-                        products[item.product_id].name
-                        if item.product_id in products
-                        else None
-                    ),
+                    category=products[item.product_id].category,
                     priority=item.priority,
                     recommendation_reason=item.recommendation_reason,
                     annual_premium_budget=item.annual_premium_budget,
                     status=item.status,
+                    product=ProductResponse.model_validate(products[item.product_id]),
                 )
                 for item in items
             ],

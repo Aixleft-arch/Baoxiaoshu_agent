@@ -200,7 +200,7 @@ def _format_saved_plan(saved_plan: SavedInsurancePlan) -> str:
         lines.append(f"年缴预算参考：{saved_plan.annual_premium_budget} 元")
     lines.append("推荐产品：")
     for index, item in enumerate(saved_plan.items, start=1):
-        product_name = item.product_name or f"产品 {item.product_id}"
+        product_name = item.product.name or f"产品 {item.product_id}"
         detail = f"{index}. {product_name}（product_id={item.product_id}，priority={item.priority}"
         if item.annual_premium_budget is not None:
             detail += f"，预算参考 {item.annual_premium_budget} 元/年"
