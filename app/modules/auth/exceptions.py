@@ -103,3 +103,29 @@ class TokenRefreshError(ApplicationError):
         if message:
             self.message = message
         super().__init__(self.message)
+
+
+class InvalidAccessTokenError(ApplicationError):
+    """Access Token 缺失、无效或已过期"""
+
+    status_code = 401
+    code = "INVALID_ACCESS_TOKEN"
+    message = "Access Token 缺失、无效或已过期"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)
+
+
+class TokenVerifyError(ApplicationError):
+    """登录状态校验失败"""
+
+    status_code = 500
+    code = "TOKEN_VERIFY_FAILED"
+    message = "登录状态校验失败，请稍后重试"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)

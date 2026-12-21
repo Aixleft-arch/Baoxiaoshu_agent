@@ -2,9 +2,21 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.infra.database import get_session
+from app.modules.auth.exceptions import (
+    InactiveUserError,
+    InvalidAccessTokenError,
+    TokenVerifyError,
+)
+from app.modules.auth.models import User
+from app.modules.auth.repository import AuthRepository
 
 _password_hash = PasswordHash.recommended()
 
@@ -62,3 +74,41 @@ def decode_token(token: str) -> dict[str, Any]:
         settings.auth.jwt_secret_key,
         algorithms=[settings.auth.jwt_algorithm],
     )
+
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    session: AsyncSession = Depends(get_session),
+) -> User:
+    """从 Authorization: Bearer 请求头解析 access token 并返回当前登录用户"""
+
+    if credentials is None or not credentials.credentials.strip():
+        raise InvalidAccessTokenError()
+
+    try:
+        payload = decode_token(credentials.credentials.strip())
+    except jwt.InvalidTokenError as exc:
+        raise InvalidAccessTokenError() from exc
+
+    if payload.get("type") != "access":
+        raise InvalidAccessTokenError()
+
+    try:
+        user_id = int(payload.get("sub"))
+    except (TypeError, ValueError) as exc:
+        raise InvalidAccessTokenError() from exc
+
+    try:
+        user = await AuthRepository(session).get_by_id(user_id)
+    except SQLAlchemyError as exc:
+        raise TokenVerifyError() from exc
+
+    if user is None:
+        raise InvalidAccessTokenError()
+    if user.status != "active":
+        raise InactiveUserError()
+
+    return user
