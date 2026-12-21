@@ -62,6 +62,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.policy.router import router as policy_router
 from app.modules.claim.router import router as claim_router
 from app.modules.claim_guide.router import router as claim_guide_router
+from app.modules.order.router import router as order_router
 
 app.include_router(product_router)
 app.include_router(chat_thread_router)
@@ -72,6 +73,7 @@ app.include_router(auth_router)
 app.include_router(policy_router)
 app.include_router(claim_router)
 app.include_router(claim_guide_router)
+app.include_router(order_router)
 
 #全局异常处理
 @app.exception_handler(ApplicationError)

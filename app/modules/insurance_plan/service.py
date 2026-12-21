@@ -239,52 +239,54 @@ class InsurancePlanService:
         self._validate_plan_input(plan)
 
         try:
-            async with self.session.begin():
-                products = await self._load_products(plan.items)
-                plan_entity = await self.repository.get_current_by_user(user_id)
+            products = await self._load_products(plan.items)
+            plan_entity = await self.repository.get_current_by_user(user_id)
 
-                if plan_entity is None:
-                    plan_entity = InsurancePlan(
-                        user_id=user_id,
-                        plan_name=plan.plan_name,
-                        summary=plan.summary,
-                        insured_profile=plan.insured_profile or {},
-                        annual_premium_budget=plan.annual_premium_budget,
-                        status="uninsured",
-                    )
-                    await self.repository.add(plan_entity)
-                    await self.session.flush()
-                else:
-                    plan_entity.plan_name = plan.plan_name
-                    plan_entity.summary = plan.summary
-                    plan_entity.insured_profile = plan.insured_profile or {}
-                    plan_entity.annual_premium_budget = plan.annual_premium_budget
-                    # 更新方案时整体替换方案项，避免旧产品项残留
-                    await self.repository.delete_items_by_plan_id(plan_entity.id)
-                    await self.session.flush()
-
-                item_entities = [
-                    InsurancePlanItem(
-                        plan_id=plan_entity.id,
-                        product_id=item.product_id,
-                        priority=item.priority,
-                        recommendation_reason=item.recommendation_reason,
-                        annual_premium_budget=item.annual_premium_budget,
-                        status="uninsured",
-                    )
-                    for item in plan.items
-                ]
-                await self.repository.add_items(item_entities)
+            if plan_entity is None:
+                plan_entity = InsurancePlan(
+                    user_id=user_id,
+                    plan_name=plan.plan_name,
+                    summary=plan.summary,
+                    insured_profile=plan.insured_profile or {},
+                    annual_premium_budget=plan.annual_premium_budget,
+                    status="uninsured",
+                )
+                await self.repository.add(plan_entity)
+                await self.session.flush()
+            else:
+                plan_entity.plan_name = plan.plan_name
+                plan_entity.summary = plan.summary
+                plan_entity.insured_profile = plan.insured_profile or {}
+                plan_entity.annual_premium_budget = plan.annual_premium_budget
+                # 更新方案时整体替换方案项，避免旧产品项残留
+                await self.repository.delete_items_by_plan_id(plan_entity.id)
                 await self.session.flush()
 
-                saved_plan = self._build_saved_result(
-                    plan_entity,
-                    item_entities,
-                    products,
+            item_entities = [
+                InsurancePlanItem(
+                    plan_id=plan_entity.id,
+                    product_id=item.product_id,
+                    priority=item.priority,
+                    recommendation_reason=item.recommendation_reason,
+                    annual_premium_budget=item.annual_premium_budget,
+                    status="uninsured",
                 )
+                for item in plan.items
+            ]
+            await self.repository.add_items(item_entities)
+            await self.session.flush()
+
+            saved_plan = self._build_saved_result(
+                plan_entity,
+                item_entities,
+                products,
+            )
+            await self.session.commit()
         except InsurancePlanValidationError:
+            await self.session.rollback()
             raise
         except SQLAlchemyError as exc:
+            await self.session.rollback()
             logger.exception("更新当前保险方案失败", user_id=user_id, error=str(exc))
             raise InsurancePlanSaveError() from exc
 
@@ -307,30 +309,32 @@ class InsurancePlanService:
         self._validate_user_id(user_id)
 
         try:
-            async with self.session.begin():
-                plan = await self.repository.get_by_id(plan_id, user_id=user_id)
-                if plan is None:
-                    raise PlanItemNotFoundError()
+            plan = await self.repository.get_by_id(plan_id, user_id=user_id)
+            if plan is None:
+                raise PlanItemNotFoundError()
 
-                item = await self.repository.get_item_by_id(plan_id, item_id)
-                if item is None:
-                    raise PlanItemNotFoundError()
+            item = await self.repository.get_item_by_id(plan_id, item_id)
+            if item is None:
+                raise PlanItemNotFoundError()
 
-                item.status = "insured"
-                await self.session.flush()
+            item.status = "insured"
+            await self.session.flush()
 
-                items = await self.repository.list_items(plan_id)
-                product_ids = {plan_item.product_id for plan_item in items}
-                products = await self._load_products_by_ids(product_ids)
+            items = await self.repository.list_items(plan_id)
+            product_ids = {plan_item.product_id for plan_item in items}
+            products = await self._load_products_by_ids(product_ids)
 
-                updated_plan = self._build_plan_result(
-                    plan=plan,
-                    items=items,
-                    products=products,
-                )
+            updated_plan = self._build_plan_result(
+                plan=plan,
+                items=items,
+                products=products,
+            )
+            await self.session.commit()
         except PlanItemNotFoundError:
+            await self.session.rollback()
             raise
         except SQLAlchemyError as exc:
+            await self.session.rollback()
             logger.exception(
                 "标记保险方案项已投保失败",
                 user_id=user_id,
