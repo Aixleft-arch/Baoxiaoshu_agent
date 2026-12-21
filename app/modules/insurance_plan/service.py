@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +23,7 @@ from app.modules.insurance_plan.schemas import (
     SavedInsurancePlanItem,
 )
 from app.modules.product.models import Product
-from app.modules.product.schemas import ProductResponse
+from app.modules.product.schemas import ProductBrief
 
 logger = get_logger(__name__)
 
@@ -186,6 +188,113 @@ class InsurancePlanService:
             products=products,
         )
 
+    async def get_plan(
+        self,
+        plan_id: UUID,
+        user_id: int,
+    ) -> SavedInsurancePlan:
+        """按 ID 查询指定用户的保险方案"""
+
+        self._validate_user_id(user_id)
+
+        try:
+            plan = await self.repository.get_by_id(plan_id, user_id=user_id)
+            if plan is None:
+                raise InsurancePlanNotFoundError()
+
+            items = await self.repository.list_items(plan.id)
+            product_ids = {item.product_id for item in items}
+            products = await self._load_products_by_ids(product_ids)
+        except InsurancePlanNotFoundError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception(
+                "查询保险方案失败",
+                user_id=user_id,
+                plan_id=str(plan_id),
+                error=str(exc),
+            )
+            raise InsurancePlanQueryError() from exc
+
+        logger.info(
+            "保险方案查询成功",
+            user_id=user_id,
+            plan_id=str(plan.id),
+        )
+        return self._build_plan_result(
+            plan=plan,
+            items=items,
+            products=products,
+        )
+
+    async def update_current_plan(
+        self,
+        user_id: int,
+        plan: SaveRecommendationPlanInput,
+    ) -> SavedInsurancePlan:
+        """创建或更新当前用户的保险方案及方案项"""
+
+        self._validate_user_id(user_id)
+        self._validate_plan_input(plan)
+
+        try:
+            async with self.session.begin():
+                products = await self._load_products(plan.items)
+                plan_entity = await self.repository.get_current_by_user(user_id)
+
+                if plan_entity is None:
+                    plan_entity = InsurancePlan(
+                        user_id=user_id,
+                        plan_name=plan.plan_name,
+                        summary=plan.summary,
+                        insured_profile=plan.insured_profile or {},
+                        annual_premium_budget=plan.annual_premium_budget,
+                        status="uninsured",
+                    )
+                    await self.repository.add(plan_entity)
+                    await self.session.flush()
+                else:
+                    plan_entity.plan_name = plan.plan_name
+                    plan_entity.summary = plan.summary
+                    plan_entity.insured_profile = plan.insured_profile or {}
+                    plan_entity.annual_premium_budget = plan.annual_premium_budget
+                    # 更新方案时整体替换方案项，避免旧产品项残留
+                    await self.repository.delete_items_by_plan_id(plan_entity.id)
+                    await self.session.flush()
+
+                item_entities = [
+                    InsurancePlanItem(
+                        plan_id=plan_entity.id,
+                        product_id=item.product_id,
+                        priority=item.priority,
+                        recommendation_reason=item.recommendation_reason,
+                        annual_premium_budget=item.annual_premium_budget,
+                        status="uninsured",
+                    )
+                    for item in plan.items
+                ]
+                await self.repository.add_items(item_entities)
+                await self.session.flush()
+
+                saved_plan = self._build_saved_result(
+                    plan_entity,
+                    item_entities,
+                    products,
+                )
+        except InsurancePlanValidationError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception("更新当前保险方案失败", user_id=user_id, error=str(exc))
+            raise InsurancePlanSaveError() from exc
+
+        logger.info(
+            "当前保险方案更新成功",
+            user_id=user_id,
+            plan_id=str(saved_plan.id),
+            item_count=len(saved_plan.items),
+        )
+        return saved_plan
+
     def _validate_user_id(self, user_id: int) -> None:
         if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
             raise InsurancePlanValidationError("用户身份无效，无法保存推荐方案")
@@ -311,7 +420,7 @@ class InsurancePlanService:
                     recommendation_reason=item.recommendation_reason,
                     annual_premium_budget=item.annual_premium_budget,
                     status=item.status,
-                    product=ProductResponse.model_validate(products[item.product_id]),
+                    product=ProductBrief.model_validate(products[item.product_id]),
                 )
                 for item in items
             ],

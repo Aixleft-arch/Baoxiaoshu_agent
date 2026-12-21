@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.insurance_plan.models import InsurancePlan, InsurancePlanItem
@@ -88,6 +88,13 @@ class InsurancePlanRepository:
             )
         )
         return list(result.scalars().all())
+
+    async def delete_items_by_plan_id(self, plan_id: UUID) -> None:
+        """删除方案下的全部产品项"""
+
+        await self.session.execute(
+            delete(InsurancePlanItem).where(InsurancePlanItem.plan_id == plan_id)
+        )
 
     async def list_items_by_plan_ids(
         self,

@@ -11,6 +11,7 @@ class RecommendationPlanItemInput(BaseModel):
     """推荐方案中的产品项输入"""
 
     product_id: int = Field(..., gt=0, description="保险产品 ID，必须来自候选产品查询结果")
+    category: str = Field(..., min_length=1, max_length=120, description="保险产品分类")
     priority: int = Field(default=1, ge=1, description="方案内展示顺序，从 1 开始")
     recommendation_reason: str | None = Field(default=None, description="推荐该产品的理由")
     annual_premium_budget: Decimal | None = Field(
@@ -153,6 +154,24 @@ class InsurancePlanListResponse(BaseModel):
     """保险方案列表响应结果"""
 
     items: list[SavedInsurancePlan]
+
+class UpdateCurrentPlanInput(BaseModel):
+    """创建或更新当前用户的保险方案及方案项"""
+
+    plan_name: str = Field(..., min_length=1, max_length=120, description="方案名称")
+    summary: str | None = Field(default=None, description="方案整体说明")
+    budget_note: str | None = Field(default=None, description="预算说明")
+    insured_profile: dict[str, Any] = Field(
+        default_factory=dict,
+        description="推荐时使用的被保险人画像，如年龄、职业、预算等",
+    )
+    items: list[RecommendationPlanItemInput] = Field(
+        ...,
+        min_length=1,
+        max_length=10,
+        description="推荐方案包含的方案项",
+    )
+
 
 
 def _decimal_to_number(value: Decimal | None) -> float | None:
