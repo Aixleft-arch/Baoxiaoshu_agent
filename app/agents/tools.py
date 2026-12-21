@@ -17,8 +17,26 @@ from app.modules.insurance_plan.schemas import (
     SavedInsurancePlan,
 )
 from app.modules.insurance_plan.service import InsurancePlanService
+from app.modules.claim.schemas import ClaimListItem
+from app.modules.claim.service import ClaimService
+from app.modules.policy.schemas import PolicyListItem
+from app.modules.policy.service import PolicyService
 
 logger = get_logger(__name__)
+
+POLICY_STATUS_LABELS = {
+    "pending": "待生效",
+    "active": "生效中",
+    "expired": "已失效",
+    "terminated": "已终止",
+}
+
+CLAIM_TYPE_LABELS = {
+    "medical": "医疗险",
+    "accident": "意外险",
+    "critical_illness": "重疾险",
+    "life": "寿险",
+}
 
 @tool
 async def query_candidate_products(
@@ -212,16 +230,208 @@ def _format_saved_plan(saved_plan: SavedInsurancePlan) -> str:
 
 @tool
 async def query_policy(
-    policy_number: str | None = None, 
-    limit: int = 5
-    ):
-    """查询保险单详情"""
+    runtime: ToolRuntime,
+    policy_number: str | None = None,
+    limit: int = 5,
+) -> str:
+    """查询当前用户的保单信息，可按保单号精确查询。
+
+    Args:
+        policy_number: 保单号，可选；提供时按保单号精确查询，不提供时返回当前用户的生效保单。
+        limit: 最多返回的保单数量，默认 5，范围 1~20。
+    """
+
+    # 1.获取当前登录用户，只信任运行时配置，不接受模型传入的 user_id
+    user_id = _get_runtime_user_id(runtime)
+    if user_id is None:
+        return "查询保单失败：无法识别当前用户，请重新登录后再试。"
+
+    normalized_policy_number = policy_number.strip() if policy_number else None
+    if normalized_policy_number == "":
+        normalized_policy_number = None
+    normalized_limit = max(1, min(limit, 20))
+
+    # 2.复用保单模块的业务逻辑查询当前用户保单
+    try:
+        async with AsyncSessionFactory() as session:
+            service = PolicyService(session)
+            response = await service.list_user_policies(user_id=user_id)
+            policies: list[PolicyListItem] = response.items
+
+            if normalized_policy_number:
+                policies = [
+                    policy
+                    for policy in policies
+                    if policy.policy_number == normalized_policy_number
+                ]
+                # 若生效保单中未找到，继续查询其他状态，避免漏掉已失效/待生效保单
+                if not policies:
+                    for status in ("pending", "expired", "terminated"):
+                        other_response = await service.list_user_policies(
+                            user_id=user_id,
+                            status=status,
+                        )
+                        matched = [
+                            policy
+                            for policy in other_response.items
+                            if policy.policy_number == normalized_policy_number
+                        ]
+                        if matched:
+                            policies = matched
+                            break
+    except ApplicationError as exc:
+        logger.warning(
+            "查询保单失败",
+            user_id=user_id,
+            policy_number=normalized_policy_number,
+            error=exc.message,
+        )
+        return f"查询保单失败：{exc.message}"
+
+    policies = policies[:normalized_limit]
+    if not policies:
+        if normalized_policy_number:
+            return (
+                f"未查询到保单号为 {normalized_policy_number} 的保单，"
+                "请核对保单号是否正确，或联系人工客服核实。"
+            )
+        return "当前用户暂无生效中的保单。"
+
+    return _format_policies(policies)
+
+
+def _format_policies(policies: list[PolicyListItem]) -> str:
+    """将保单查询结果组装为模型易读的文本"""
+
+    lines = [f"共查询到 {len(policies)} 份保单："]
+    for index, policy in enumerate(policies, start=1):
+        status_label = POLICY_STATUS_LABELS.get(policy.status, policy.status)
+        effective_at = policy.effective_at.strftime("%Y-%m-%d")
+        expires_at = (
+            policy.expires_at.strftime("%Y-%m-%d")
+            if policy.expires_at is not None
+            else "长期/未设置"
+        )
+        lines.append(
+            f"{index}. 保单号：{policy.policy_number}，"
+            f"产品：{policy.product.name}（product_id={policy.product_id}，"
+            f"险种：{policy.product.category}），"
+            f"状态：{status_label}（{policy.status}）"
+        )
+        lines.append(
+            f"   保障期间：{effective_at} 至 {expires_at}"
+        )
+        if policy.insured_name:
+            lines.append(f"   被保人：{policy.insured_name}")
+        if policy.holder_name:
+            lines.append(f"   投保人：{policy.holder_name}")
+        if policy.coverage_amount is not None:
+            lines.append(f"   保额：{policy.coverage_amount}")
+        if policy.premium_amount is not None:
+            lines.append(f"   保费：{policy.premium_amount}")
+        if policy.payment_frequency:
+            lines.append(f"   缴费频率：{policy.payment_frequency}")
+    return "\n".join(lines)
 
 
 @tool
 async def query_claim_progress(
+    runtime: ToolRuntime,
     claim_number: str | None = None,
     policy_number: str | None = None,
     limit: int = 5,
-):
-    """查询理赔进度"""
+) -> str:
+    """查询当前用户的理赔进度，可按报案号或保单号筛选。
+
+    Args:
+        claim_number: 报案号/理赔单号，可选；提供时按报案号精确查询。
+        policy_number: 保单号，可选；提供时查询该保单下的理赔记录。
+        limit: 最多返回的理赔记录数量，默认 5，范围 1~20。
+    """
+
+    # 1.获取当前登录用户，只信任运行时配置，不接受模型传入的 user_id
+    user_id = _get_runtime_user_id(runtime)
+    if user_id is None:
+        return "查询理赔进度失败：无法识别当前用户，请重新登录后再试。"
+
+    normalized_claim_number = claim_number.strip().upper() if claim_number else None
+    if normalized_claim_number == "":
+        normalized_claim_number = None
+    normalized_policy_number = policy_number.strip().upper() if policy_number else None
+    if normalized_policy_number == "":
+        normalized_policy_number = None
+    normalized_limit = max(1, min(limit, 20))
+
+    # 2.复用理赔模块的业务逻辑查询当前用户理赔记录
+    try:
+        async with AsyncSessionFactory() as session:
+            service = ClaimService(session)
+            response = await service.list_user_claims(user_id=user_id)
+            claims: list[ClaimListItem] = response.items
+    except ApplicationError as exc:
+        logger.warning(
+            "查询理赔进度失败",
+            user_id=user_id,
+            claim_number=normalized_claim_number,
+            policy_number=normalized_policy_number,
+            error=exc.message,
+        )
+        return f"查询理赔进度失败：{exc.message}"
+
+    # 3.按报案号或保单号过滤
+    if normalized_claim_number:
+        claims = [
+            claim
+            for claim in claims
+            if claim.claim_number
+            and claim.claim_number.strip().upper() == normalized_claim_number
+        ]
+    if normalized_policy_number:
+        claims = [
+            claim
+            for claim in claims
+            if claim.policy
+            and claim.policy.policy_number.strip().upper() == normalized_policy_number
+        ]
+
+    claims = claims[:normalized_limit]
+    if not claims:
+        if normalized_claim_number:
+            return (
+                f"未查询到报案号为 {normalized_claim_number} 的理赔记录，"
+                "请核对报案号是否正确，或联系人工客服核实。"
+            )
+        if normalized_policy_number:
+            return (
+                f"未查询到保单号 {normalized_policy_number} 对应的理赔记录，"
+                "请核对保单号是否正确，或联系人工客服核实。"
+            )
+        return "当前用户暂无理赔记录。"
+
+    return _format_claims(claims)
+
+
+def _format_claims(claims: list[ClaimListItem]) -> str:
+    """将理赔进度查询结果组装为模型易读的文本"""
+
+    lines = [f"共查询到 {len(claims)} 条理赔记录："]
+    for index, claim in enumerate(claims, start=1):
+        claim_type_label = CLAIM_TYPE_LABELS.get(
+            claim.claim_type,
+            claim.claim_type,
+        )
+        claim_number_text = claim.claim_number or "暂无报案号"
+        lines.append(
+            f"{index}. 报案号：{claim_number_text}，"
+            f"理赔类型：{claim_type_label}，"
+            f"当前状态：{claim.status_message or claim.status}（{claim.status}）"
+        )
+        if claim.policy is not None:
+            lines.append(f"   关联保单号：{claim.policy.policy_number}")
+        if claim.amount is not None:
+            lines.append(f"   申请金额：{claim.amount}")
+        lines.append(
+            f"   提交时间：{claim.submitted_at.strftime('%Y-%m-%d %H:%M')}，"
+            f"最近更新：{claim.updated_at.strftime('%Y-%m-%d %H:%M')}"
+        )
+    return "\n".join(lines)
