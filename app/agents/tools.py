@@ -1,26 +1,33 @@
 from decimal import Decimal
-from fastapi.encoders import jsonable_encoder
-from app.infra.database import AsyncSessionFactory
-from app.modules.product.models import Product
-from app.modules.product.schemas import ProductResponse
-from app.modules.product.service import ProductService
 from typing import Any
+from uuid import UUID
 
+from fastapi.encoders import jsonable_encoder
 from langchain.tools import ToolRuntime, tool
 from langgraph.config import get_stream_writer
 from langgraph.types import interrupt
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
+from app.infra.database import AsyncSessionFactory
+from app.modules.claim.schemas import ClaimListItem
+from app.modules.claim.service import ClaimService
+from app.modules.claim_guide.schemas import ClaimGuideResponse
+from app.modules.claim_guide.service import ClaimGuideService
 from app.modules.insurance_plan.schemas import (
     SaveRecommendationPlanInput,
     SavedInsurancePlan,
 )
 from app.modules.insurance_plan.service import InsurancePlanService
-from app.modules.claim.schemas import ClaimListItem
-from app.modules.claim.service import ClaimService
+from app.modules.policy.repository import PolicyRepository
 from app.modules.policy.schemas import PolicyListItem
 from app.modules.policy.service import PolicyService
+from app.modules.premium.schemas import PremiumCalculateRequest
+from app.modules.premium.service import PremiumService
+from app.modules.product.models import Product
+from app.modules.product.schemas import ProductResponse
+from app.modules.product.service import ProductService
 
 logger = get_logger(__name__)
 
@@ -300,10 +307,13 @@ async def query_policy(
     return _format_policies(policies)
 
 
-def _format_policies(policies: list[PolicyListItem]) -> str:
+def _format_policies(
+    policies: list[PolicyListItem],
+    title: str | None = None,
+) -> str:
     """将保单查询结果组装为模型易读的文本"""
 
-    lines = [f"共查询到 {len(policies)} 份保单："]
+    lines = [title or f"共查询到 {len(policies)} 份保单："]
     for index, policy in enumerate(policies, start=1):
         status_label = POLICY_STATUS_LABELS.get(policy.status, policy.status)
         effective_at = policy.effective_at.strftime("%Y-%m-%d")
@@ -411,10 +421,13 @@ async def query_claim_progress(
     return _format_claims(claims)
 
 
-def _format_claims(claims: list[ClaimListItem]) -> str:
+def _format_claims(
+    claims: list[ClaimListItem],
+    title: str | None = None,
+) -> str:
     """将理赔进度查询结果组装为模型易读的文本"""
 
-    lines = [f"共查询到 {len(claims)} 条理赔记录："]
+    lines = [title or f"共查询到 {len(claims)} 条理赔记录："]
     for index, claim in enumerate(claims, start=1):
         claim_type_label = CLAIM_TYPE_LABELS.get(
             claim.claim_type,
@@ -430,8 +443,305 @@ def _format_claims(claims: list[ClaimListItem]) -> str:
             lines.append(f"   关联保单号：{claim.policy.policy_number}")
         if claim.amount is not None:
             lines.append(f"   申请金额：{claim.amount}")
+        if claim.description:
+            lines.append(f"   说明/进度记录：{claim.description}")
         lines.append(
             f"   提交时间：{claim.submitted_at.strftime('%Y-%m-%d %H:%M')}，"
             f"最近更新：{claim.updated_at.strftime('%Y-%m-%d %H:%M')}"
         )
+    return "\n".join(lines)
+
+
+@tool
+async def calculate_premium(
+    product_id: int,
+    answers: dict[str, Any] | None = None,
+    scenario: str = "premium_by_coverage",
+) -> str:
+    """根据保险产品和被保人参数进行保费试算。
+
+    使用时机：智能投保流程中的保费试算步骤。
+    answers 可填写产品试算所需参数，例如 plan_code、insured.age、insured.gender、
+    insured.social_security、insured.occupation_class、coverage.coverage_amount 等，
+    具体必填项以产品试算模板为准；缺少参数时先向用户追问。
+    """
+
+    try:
+        async with AsyncSessionFactory() as session:
+            service = PremiumService(session)
+            quote = await service.calculate(
+                PremiumCalculateRequest(
+                    product_id=product_id,
+                    scenario=scenario,
+                    answers=answers or {},
+                )
+            )
+    except ApplicationError as exc:
+        logger.warning(
+            "保费试算失败",
+            product_id=product_id,
+            error=exc.message,
+        )
+        return f"保费试算失败：{exc.message}"
+
+    lines = [
+        "保费试算成功：",
+        f"报价ID：{quote.quote_id}",
+        f"产品ID：{quote.product_id}",
+        f"方案代码：{quote.plan_code}",
+        f"年缴保费：{quote.annual_premium} 元",
+        f"缴费频率：{quote.payment_frequency}",
+        f"报价有效期至：{quote.expires_at}",
+        "保费明细：",
+    ]
+    for item in quote.breakdown:
+        lines.append(f"- {item.name}：{item.premium} 元")
+    if quote.warnings:
+        lines.append("提示：")
+        for warning in quote.warnings:
+            lines.append(f"- {warning}")
+    return "\n".join(lines)
+
+
+@tool
+async def create_policy(
+    runtime: ToolRuntime,
+    product_id: int,
+    policy_number: str | None = None,
+    premium_amount: Decimal | None = None,
+    coverage_amount: Decimal | None = None,
+    payment_frequency: str | None = None,
+) -> str:
+    """为当前用户创建一份保单。
+
+    使用时机：用户明确要求投保、生成保单或购买指定保险产品时使用。
+    product_id 必须来自 query_candidate_products 或用户已选产品，不能编造；
+    policy_number 可选，不传时系统自动生成；不要重复创建同一产品的保单。
+    """
+
+    user_id = _get_runtime_user_id(runtime)
+    if user_id is None:
+        return "创建保单失败：无法识别当前用户，请重新登录后再试。"
+
+    try:
+        async with AsyncSessionFactory() as session:
+            service = PolicyService(session)
+            policy = await service.create_policy(
+                user_id=user_id,
+                product_id=product_id,
+                policy_number=policy_number,
+                premium_amount=premium_amount,
+                coverage_amount=coverage_amount,
+                payment_frequency=payment_frequency,
+            )
+    except ApplicationError as exc:
+        logger.warning("创建保单失败", user_id=user_id, error=exc.message)
+        return f"创建保单失败：{exc.message}"
+
+    return _format_policies([policy], title="保单创建成功：")
+
+
+@tool
+async def create_claim(
+    runtime: ToolRuntime,
+    claim_type: str,
+    policy_number: str,
+    amount: Decimal | None = None,
+    description: str | None = None,
+) -> str:
+    """为当前用户的保单创建理赔申请。
+
+    使用时机：用户明确要报案、提交理赔申请时使用。
+    claim_type 可选值：medical、accident、critical_illness、life；
+    policy_number 必须是当前用户已有的保单号；不要编造保单号或报案号。
+    """
+
+    user_id = _get_runtime_user_id(runtime)
+    if user_id is None:
+        return "创建理赔申请失败：无法识别当前用户，请重新登录后再试。"
+
+    try:
+        async with AsyncSessionFactory() as session:
+            service = ClaimService(session)
+            claim = await service.create_claim(
+                user_id=user_id,
+                claim_type=claim_type,
+                policy_number=policy_number,
+                amount=amount,
+                description=description,
+            )
+    except ApplicationError as exc:
+        logger.warning("创建理赔申请失败", user_id=user_id, error=exc.message)
+        return f"创建理赔申请失败：{exc.message}"
+
+    return _format_claims([claim], title="理赔申请创建成功：")
+
+
+@tool
+async def update_claim_progress(
+    runtime: ToolRuntime,
+    claim_number: str,
+    status: str,
+    description: str | None = None,
+) -> str:
+    """更新当前用户指定报案号的理赔进度。
+
+    status 可选值：submitted、reviewing、approved、rejected、paid；
+    claim_number 必须是当前用户已有的报案号；不要编造报案号或状态。
+    """
+
+    user_id = _get_runtime_user_id(runtime)
+    if user_id is None:
+        return "更新理赔进度失败：无法识别当前用户，请重新登录后再试。"
+
+    try:
+        async with AsyncSessionFactory() as session:
+            service = ClaimService(session)
+            claim = await service.update_claim_progress(
+                user_id=user_id,
+                claim_number=claim_number,
+                status=status,
+                description=description,
+            )
+    except ApplicationError as exc:
+        logger.warning("更新理赔进度失败", user_id=user_id, error=exc.message)
+        return f"更新理赔进度失败：{exc.message}"
+
+    return _format_claims([claim], title="理赔进度更新成功：")
+
+
+@tool
+async def submit_claim_materials(
+    runtime: ToolRuntime,
+    claim_number: str,
+    materials: list[str],
+) -> str:
+    """为当前用户的理赔申请提交理赔材料清单。
+
+    使用时机：用户明确要补充或提交理赔材料时使用。
+    materials 为材料名称或说明列表，例如 ["身份证", "住院发票", "出院小结"]；
+    claim_number 必须是当前用户已有的报案号，不要编造。
+    """
+
+    user_id = _get_runtime_user_id(runtime)
+    if user_id is None:
+        return "提交理赔材料失败：无法识别当前用户，请重新登录后再试。"
+
+    try:
+        async with AsyncSessionFactory() as session:
+            service = ClaimService(session)
+            claim = await service.submit_claim_materials(
+                user_id=user_id,
+                claim_number=claim_number,
+                materials=materials,
+            )
+    except ApplicationError as exc:
+        logger.warning("提交理赔材料失败", user_id=user_id, error=exc.message)
+        return f"提交理赔材料失败：{exc.message}"
+
+    return _format_claims([claim], title="理赔材料提交成功：")
+
+
+@tool
+async def query_claim_guide(
+    runtime: ToolRuntime,
+    policy_number: str | None = None,
+    policy_id: str | None = None,
+) -> str:
+    """查询当前用户指定保单的理赔指南、所需材料及申请表模板下载地址。
+
+    使用时机：用户咨询理赔流程、需要准备哪些理赔材料、理赔申请表在哪里下载时使用。
+    policy_number 或 policy_id 至少提供一个；没有提供时会尝试使用当前用户唯一的生效保单；
+    不要编造保单号、材料清单或下载地址。
+    """
+
+    user_id = _get_runtime_user_id(runtime)
+    if user_id is None:
+        return "查询理赔指南失败：无法识别当前用户，请重新登录后再试。"
+
+    normalized_policy_number = policy_number.strip() if policy_number else None
+    if normalized_policy_number == "":
+        normalized_policy_number = None
+    normalized_policy_id = policy_id.strip() if policy_id else None
+    if normalized_policy_id == "":
+        normalized_policy_id = None
+
+    try:
+        async with AsyncSessionFactory() as session:
+            repository = PolicyRepository(session)
+            policy = None
+            if normalized_policy_number:
+                policy = await repository.get_by_policy_number(
+                    normalized_policy_number,
+                    user_id=user_id,
+                )
+            elif normalized_policy_id:
+                try:
+                    parsed_policy_id = UUID(normalized_policy_id)
+                except ValueError:
+                    return "查询理赔指南失败：保单 ID 格式不正确，请提供正确的保单号。"
+                row = await repository.get_by_id(parsed_policy_id, user_id=user_id)
+                policy = row[0] if row is not None else None
+            else:
+                rows = await repository.list_by_user(user_id, "active")
+                if len(rows) == 1:
+                    policy = rows[0][0]
+                elif not rows:
+                    return "查询理赔指南失败：当前用户暂无生效中的保单，请先确认保单信息。"
+                else:
+                    return "查询理赔指南需要确认保单，请提供要查询的保单号。"
+
+            if policy is None:
+                return "查询理赔指南失败：保单不存在或不属于当前用户，请核对保单号。"
+
+            service = ClaimGuideService(session)
+            guide = await service.get_policy_claim_guide(policy.id)
+    except ApplicationError as exc:
+        logger.warning(
+            "查询理赔指南失败",
+            user_id=user_id,
+            policy_number=normalized_policy_number,
+            policy_id=normalized_policy_id,
+            error=exc.message,
+        )
+        return f"查询理赔指南失败：{exc.message}"
+    except SQLAlchemyError as exc:
+        logger.exception(
+            "查询理赔指南数据库异常",
+            user_id=user_id,
+            policy_number=normalized_policy_number,
+            policy_id=normalized_policy_id,
+            error=str(exc),
+        )
+        return "查询理赔指南失败：服务暂时不可用，请稍后重试。"
+
+    return _format_claim_guide(guide, policy.policy_number)
+
+
+def _format_claim_guide(guide: ClaimGuideResponse, policy_number: str) -> str:
+    """将理赔指南组装为模型易读且支持前端链接替换的文本"""
+
+    lines = [
+        f"保单理赔指南（保单号：{policy_number}，产品：{guide.product_name}）",
+        "理赔步骤：",
+    ]
+    for index, step in enumerate(guide.steps, start=1):
+        lines.append(f"{index}. {step.title}：{step.description}")
+
+    lines.append("所需理赔材料：")
+    for material in guide.materials:
+        required_text = "必需" if material.required else "可选"
+        remark_text = f"，{material.remark}" if material.remark else ""
+        lines.append(f"- {material.name}（{required_text}{remark_text}）")
+
+    if guide.notes:
+        lines.append("注意事项：")
+        for note in guide.notes:
+            lines.append(f"- {note}")
+
+    lines.append(
+        "理赔申请表模板下载："
+        f"[下载理赔申请表]({{{{download_uri}}}})"
+    )
+    lines.append(f"申请表下载接口：{guide.download_uri}")
     return "\n".join(lines)

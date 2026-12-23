@@ -9,6 +9,7 @@ from typing import Annotated, Any
 Intent = Literal[
     "chitchat",
     "recommendation_plan",
+    "policy",
     "claim",
     "human_handoff",
     "fallback",

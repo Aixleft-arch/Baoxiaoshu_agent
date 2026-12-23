@@ -38,3 +38,42 @@ class PolicyQueryError(ApplicationError):
         if message:
             self.message = message
         super().__init__(self.message)
+
+
+class PolicyValidationError(ApplicationError):
+    """保单参数不合法"""
+
+    status_code = 400
+    code = "INVALID_POLICY_PARAMS"
+    message = "保单参数不合法"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)
+
+
+class PolicyAlreadyExistsError(ApplicationError):
+    """保单号已存在"""
+
+    status_code = 409
+    code = "POLICY_ALREADY_EXISTS"
+    message = "保单号已存在"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)
+
+
+class PolicyCreateError(ApplicationError):
+    """创建保单失败"""
+
+    status_code = 500
+    code = "POLICY_CREATE_FAILED"
+    message = "创建保单失败，请稍后重试"
+
+    def __init__(self, message: str | None = None) -> None:
+        if message:
+            self.message = message
+        super().__init__(self.message)

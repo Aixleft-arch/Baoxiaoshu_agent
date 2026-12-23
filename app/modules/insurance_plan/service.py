@@ -1,10 +1,12 @@
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
+from app.modules.auth.models import User
 from app.modules.insurance_plan.exceptions import (
     InsurancePlanNotFoundError,
     InsurancePlanQueryError,
@@ -23,6 +25,8 @@ from app.modules.insurance_plan.schemas import (
     SavedInsurancePlan,
     SavedInsurancePlanItem,
 )
+from app.modules.policy.models import Policy
+from app.modules.policy.repository import PolicyRepository
 from app.modules.product.models import Product
 from app.modules.product.schemas import ProductBrief
 
@@ -35,6 +39,7 @@ class InsurancePlanService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self.repository = InsurancePlanRepository(session)
+        self.policy_repository = PolicyRepository(session)
 
     async def preview_recommendation_plan(
         self,
@@ -308,6 +313,7 @@ class InsurancePlanService:
 
         self._validate_user_id(user_id)
 
+        created_policy: Policy | None = None
         try:
             plan = await self.repository.get_by_id(plan_id, user_id=user_id)
             if plan is None:
@@ -317,12 +323,28 @@ class InsurancePlanService:
             if item is None:
                 raise PlanItemNotFoundError()
 
+            # 同一方案项只生成一张保单，重复标记已投保时幂等返回
+            existing_policy = await self.policy_repository.get_by_plan_item_id(
+                user_id=user_id,
+                plan_item_id=item.id,
+            )
+
             item.status = "insured"
             await self.session.flush()
 
             items = await self.repository.list_items(plan_id)
             product_ids = {plan_item.product_id for plan_item in items}
             products = await self._load_products_by_ids(product_ids)
+
+            if existing_policy is None:
+                user = await self.session.get(User, user_id)
+                created_policy = await self._create_policy_for_plan_item(
+                    plan=plan,
+                    item=item,
+                    product=products[item.product_id],
+                    user=user,
+                )
+                await self.session.flush()
 
             updated_plan = self._build_plan_result(
                 plan=plan,
@@ -349,8 +371,62 @@ class InsurancePlanService:
             user_id=user_id,
             plan_id=str(plan_id),
             item_id=str(item_id),
+            policy_id=str(created_policy.id) if created_policy else None,
         )
         return updated_plan
+
+    async def _create_policy_for_plan_item(
+        self,
+        *,
+        plan: InsurancePlan,
+        item: InsurancePlanItem,
+        product: Product,
+        user: User | None,
+    ) -> Policy:
+        """根据已投保的方案项生成保单记录"""
+
+        now = datetime.now(UTC)
+        insured_name = (user.display_name or user.username) if user else None
+        policy = Policy(
+            id=uuid4(),
+            user_id=plan.user_id,
+            product_id=item.product_id,
+            policy_number=f"POL-{now:%Y%m%d%H%M%S}-{uuid4().hex[:8].upper()}",
+            status="active",
+            effective_at=now,
+            expires_at=now + timedelta(days=365),
+            application_no=f"APP-{now:%Y%m%d%H%M%S}-{uuid4().hex[:8].upper()}",
+            holder_name=insured_name,
+            insured_name=insured_name,
+            coverage_amount=None,
+            premium_amount=item.annual_premium_budget,
+            payment_frequency="annual" if item.annual_premium_budget is not None else None,
+            beneficiary=None,
+            policy_snapshot={
+                "plan_id": str(plan.id),
+                "plan_item_id": str(item.id),
+                "plan_name": plan.plan_name,
+                "product_id": product.id,
+                "product_name": product.name,
+                "category": product.category,
+            },
+            coverage_snapshot={
+                "plan_item_id": str(item.id),
+                "product_id": product.id,
+                "product_name": product.name,
+                "category": product.category,
+                "annual_premium_budget": (
+                    float(item.annual_premium_budget)
+                    if item.annual_premium_budget is not None
+                    else None
+                ),
+                "highlights": product.highlights or [],
+            },
+            paid_at=now,
+            issued_at=now,
+        )
+        await self.policy_repository.add(policy)
+        return policy
 
     def _validate_user_id(self, user_id: int) -> None:
         if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
